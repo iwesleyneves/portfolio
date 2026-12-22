@@ -724,10 +724,19 @@ if (foilStrength > 0.0) {
     };
 
     let renderer;
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: isCoarsePointer ? 'default' : 'high-performance'
+      });
     } catch {
-      return null;
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+      } catch {
+        return null;
+      }
     }
     renderer.setClearColor(0x000000, 0);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -738,9 +747,17 @@ if (foilStrength > 0.0) {
     canvas.setAttribute('aria-hidden', 'true');
     container.appendChild(canvas);
 
+    const glContext = renderer.getContext();
+    const maxBufferDim = glContext
+      ? Math.min(
+          glContext.getParameter(glContext.MAX_RENDERBUFFER_SIZE) || 4096,
+          glContext.getParameter(glContext.MAX_TEXTURE_SIZE) || 4096
+        )
+      : 4096;
+
     const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
     const scene = new THREE.Scene();
-    const environment = buildEnvironment(THREE, renderer);
+    let environment = buildEnvironment(THREE, renderer);
     scene.environment = environment.texture;
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.5, 80);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -845,6 +862,7 @@ if (foilStrength > 0.0) {
     let time = 0;
     let visible = true;
     let alive = true;
+    let contextLost = false;
     let placed = false;
     let hovering = false;
     let press = null;
@@ -1064,6 +1082,7 @@ if (foilStrength > 0.0) {
     };
 
     const render = () => {
+      if (contextLost) return;
       cardGroup.position.copy(sim.body.position);
       cardGroup.quaternion.copy(sim.body.quaternion);
       updateBand();
@@ -1116,7 +1135,7 @@ if (foilStrength > 0.0) {
     }
 
     function start() {
-      if (raf || !visible || !alive) return;
+      if (raf || !visible || !alive || contextLost) return;
       sim.calm = 0;
       last = performance.now();
       raf = requestAnimationFrame(tick);
@@ -1224,13 +1243,41 @@ if (foilStrength > 0.0) {
     window.addEventListener('touchstart', onTouchStart, { passive: false });
 
     const resize = () => {
+      if (contextLost) return;
       view.width = Math.max(1, container.clientWidth);
       view.height = Math.max(1, container.clientHeight);
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      const rawRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const safeRatio = Math.min(rawRatio, maxBufferDim / Math.max(view.width, view.height, 1));
+      renderer.setPixelRatio(Math.max(1, safeRatio));
       renderer.setSize(view.width, view.height, false);
       apply();
       render();
     };
+
+    const onContextLost = event => {
+      event.preventDefault();
+      contextLost = true;
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+
+    const onContextRestored = () => {
+      contextLost = false;
+      const nextEnv = buildEnvironment(THREE, renderer);
+      environment.dispose();
+      environment = nextEnv;
+      scene.environment = environment.texture;
+      frontTexture.needsUpdate = true;
+      backTexture.needsUpdate = true;
+      strapTexture.needsUpdate = true;
+      grain.needsUpdate = true;
+      weave.needsUpdate = true;
+      resize();
+      start();
+    };
+
+    canvas.addEventListener('webglcontextlost', onContextLost, false);
+    canvas.addEventListener('webglcontextrestored', onContextRestored, false);
 
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(container);
@@ -1254,6 +1301,8 @@ if (foilStrength > 0.0) {
       destroy() {
         alive = false;
         cancelAnimationFrame(raf);
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        canvas.removeEventListener('webglcontextrestored', onContextRestored);
         resizeObserver.disconnect();
         intersectionObserver.disconnect();
         document.removeEventListener('visibilitychange', onVisibility);

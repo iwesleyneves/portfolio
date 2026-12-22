@@ -17,6 +17,7 @@
   border: 0 !important;
   border-radius: var(--sb-radius);
   color: var(--sb-text-color);
+  background: rgba(24, 36, 52, 0.85);
   background: color-mix(in srgb, var(--sb-tint) calc(var(--sb-tint-opacity) * 100%), rgba(15, 20, 25, 0.72));
   box-shadow: 0 10px 26px -12px rgba(0, 0, 0, 0.55);
   -webkit-backdrop-filter: blur(var(--sb-blur));
@@ -31,7 +32,14 @@
   overflow: visible;
 }
 
+.primary-btn.specular-button,
+.certificates-link.specular-button {
+  background: rgba(42, 82, 132, 0.88);
+  background: color-mix(in srgb, var(--sb-tint) calc(var(--sb-tint-opacity) * 100%), rgba(15, 20, 25, 0.72));
+}
+
 .specular-button:hover {
+  background: rgba(34, 56, 84, 0.92);
   background: color-mix(in srgb, var(--sb-tint) calc((var(--sb-tint-opacity) + 0.12) * 100%), rgba(15, 20, 25, 0.82));
   box-shadow: 0 14px 32px -10px rgba(74, 144, 226, 0.35);
 }

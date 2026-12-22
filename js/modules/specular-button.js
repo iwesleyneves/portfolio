@@ -160,6 +160,97 @@ void main() {
     return null;
   };
 
+  const sharedState = {
+    initialized: false,
+    canvas: null,
+    gl: null,
+    program: null,
+    uniforms: null,
+    buffer: null,
+    vao: null,
+    lost: false,
+    listeners: new Set()
+  };
+
+  const setupSharedResources = () => {
+    const gl = sharedState.gl;
+    if (!gl) return false;
+    const program = link(gl);
+    if (!program) return false;
+    const uniforms = {};
+    for (const name of UNIFORMS) uniforms[name] = gl.getUniformLocation(program, name);
+    const buffer = gl.createBuffer();
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    sharedState.program = program;
+    sharedState.uniforms = uniforms;
+    sharedState.buffer = buffer;
+    sharedState.vao = vao;
+    return true;
+  };
+
+  const getSharedWebGL = () => {
+    if (sharedState.initialized) {
+      if (sharedState.lost || !sharedState.gl || sharedState.gl.isContextLost()) return null;
+      return sharedState;
+    }
+    sharedState.initialized = true;
+    const offscreen = document.createElement('canvas');
+    offscreen.width = 2;
+    offscreen.height = 2;
+    const gl = offscreen.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false
+    });
+    if (!gl) return null;
+    sharedState.canvas = offscreen;
+    sharedState.gl = gl;
+    if (!setupSharedResources()) {
+      sharedState.gl = null;
+      return null;
+    }
+    offscreen.addEventListener(
+      'webglcontextlost',
+      event => {
+        event.preventDefault();
+        sharedState.lost = true;
+        sharedState.listeners.forEach(fn => fn());
+      },
+      false
+    );
+    offscreen.addEventListener(
+      'webglcontextrestored',
+      () => {
+        sharedState.lost = !setupSharedResources();
+        sharedState.listeners.forEach(fn => fn());
+      },
+      false
+    );
+    return sharedState;
+  };
+
+  const traceRoundedRect2D = (ctx, x, y, width, height, radius) => {
+    const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + width, y, x + width, y + height, r);
+    ctx.arcTo(x + width, y + height, x, y + height, r);
+    ctx.arcTo(x, y + height, x, y, r);
+    ctx.arcTo(x, y, x + width, y, r);
+    ctx.closePath();
+  };
+
+  const rgbCss = (rgb, alpha) =>
+    `rgba(${Math.round(rgb[0] * 255)}, ${Math.round(rgb[1] * 255)}, ${Math.round(rgb[2] * 255)}, ${clamp(alpha, 0, 1).toFixed(3)})`;
+
   function mountSpecularButton(button, options = {}) {
     if (!button || button.classList.contains('specular-button')) return null;
 
@@ -219,27 +310,8 @@ void main() {
       }
     };
 
-    const gl = canvas.getContext('webgl2', {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false
-    });
-    if (!gl) return null;
-
-    const program = link(gl);
-    if (!program) return null;
-    const uniforms = {};
-    for (const name of UNIFORMS) uniforms[name] = gl.getUniformLocation(program, name);
-    const buffer = gl.createBuffer();
-    const vao = gl.createVertexArray();
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.bindVertexArray(null);
+    const ctx2d = canvas.getContext('2d');
+    if (!ctx2d) return null;
 
     const probe = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
@@ -293,33 +365,100 @@ void main() {
       return { spot: wrap(nearest + offset * depth * depth * (3 - 2 * depth)), near };
     };
 
+    const drawFallback2D = s => {
+      const { width, height, ratio } = view;
+      const w = canvas.width;
+      const h = canvas.height;
+      const padX = PAD * ratio;
+      const padY = PAD * ratio;
+      const bw = width * ratio;
+      const bh = height * ratio;
+      const r = Math.min(s.radius, width / 2, height / 2) * ratio;
+      const baseRgb = toRgb(s.baseColor);
+      const lineRgb = toRgb(s.lineColor);
+      const strength = clamp(s.intensity * (state.level + state.press * 0.8), 0, 1.3);
+
+      ctx2d.clearRect(0, 0, w, h);
+      ctx2d.save();
+
+      traceRoundedRect2D(ctx2d, padX + 0.5 * ratio, padY + 0.5 * ratio, Math.max(1, bw - ratio), Math.max(1, bh - ratio), r);
+      ctx2d.strokeStyle = rgbCss(baseRgb, 0.72);
+      ctx2d.lineWidth = Math.max(1, ratio);
+      ctx2d.stroke();
+
+      const [rimX, rimY] = rimPoint(state.spot, width / 2, height / 2, Math.min(s.radius, width / 2, height / 2));
+      const spotX = padX + (width / 2 + rimX) * ratio;
+      const spotY = padY + (height / 2 - rimY) * ratio;
+      const radiusGlow = Math.max(bw, bh) * 0.55;
+
+      const grad = ctx2d.createRadialGradient(spotX, spotY, 0, spotX, spotY, radiusGlow);
+      grad.addColorStop(0, rgbCss(lineRgb, Math.min(1, strength * 0.95)));
+      grad.addColorStop(0.45, rgbCss(lineRgb, Math.min(0.45, strength * 0.35)));
+      grad.addColorStop(1, rgbCss(lineRgb, 0));
+
+      ctx2d.strokeStyle = grad;
+      ctx2d.lineWidth = Math.max(1.2, s.thickness * ratio);
+      if (s.glow > 0) {
+        ctx2d.shadowColor = rgbCss(lineRgb, Math.min(0.65, strength * 0.45));
+        ctx2d.shadowBlur = 8 * ratio * s.glow;
+      }
+      ctx2d.stroke();
+      ctx2d.restore();
+    };
+
     const draw = s => {
       const { width, height } = view;
-      const scaleX = canvas.width / (width + PAD * 2);
-      const scaleY = canvas.height / (height + PAD * 2);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
-      gl.uniform2f(uniforms.uCenter, (PAD + width / 2) * scaleX, (PAD + height / 2) * scaleY);
-      gl.uniform2f(uniforms.uHalf, (width / 2) * scaleX, (height / 2) * scaleY);
-      gl.uniform1f(uniforms.uRadius, Math.min(s.radius, width / 2, height / 2) * scaleX);
-      gl.uniform1f(uniforms.uPx, view.ratio);
-      const r = Math.min(s.radius, width / 2, height / 2);
-      const [rimX, rimY] = rimPoint(state.spot, width / 2, height / 2, r);
-      const pull =
-        1 - Math.min(0.35 * (height / 2), Math.hypot(rimX, rimY)) / Math.max(Math.hypot(rimX, rimY), 0.0001);
-      gl.uniform1f(uniforms.uSpot, state.spot);
-      gl.uniform2f(uniforms.uEntry, rimX * pull * scaleX, rimY * pull * scaleY);
-      gl.uniform3fv(uniforms.uLineColor, toRgb(s.lineColor));
-      gl.uniform3fv(uniforms.uBaseColor, toRgb(s.baseColor));
-      gl.uniform1f(uniforms.uIntensity, s.intensity * (state.level + state.press * 0.8));
-      gl.uniform2f(uniforms.uWindow, s.shineSize / 360 + state.press * 0.06, s.shineFade / 360 + 0.0001);
-      gl.uniform1f(uniforms.uThickness, s.thickness);
-      gl.uniform1f(uniforms.uGlow, s.glow);
-      gl.bindVertexArray(vao);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-      gl.bindVertexArray(null);
+      const w = canvas.width;
+      const h = canvas.height;
+      if (w < 1 || h < 1) return;
+
+      const shared = getSharedWebGL();
+      if (!shared) {
+        drawFallback2D(s);
+        return;
+      }
+
+      try {
+        const { canvas: sharedCanvas, gl, program, uniforms, vao } = shared;
+        if (sharedCanvas.width < w || sharedCanvas.height < h) {
+          sharedCanvas.width = Math.max(sharedCanvas.width, w);
+          sharedCanvas.height = Math.max(sharedCanvas.height, h);
+        }
+
+        const scaleX = w / (width + PAD * 2);
+        const scaleY = h / (height + PAD * 2);
+        gl.viewport(0, 0, w, h);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, 0, w, h);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(program);
+        gl.uniform2f(uniforms.uCenter, (PAD + width / 2) * scaleX, (PAD + height / 2) * scaleY);
+        gl.uniform2f(uniforms.uHalf, (width / 2) * scaleX, (height / 2) * scaleY);
+        gl.uniform1f(uniforms.uRadius, Math.min(s.radius, width / 2, height / 2) * scaleX);
+        gl.uniform1f(uniforms.uPx, view.ratio);
+        const r = Math.min(s.radius, width / 2, height / 2);
+        const [rimX, rimY] = rimPoint(state.spot, width / 2, height / 2, r);
+        const pull =
+          1 - Math.min(0.35 * (height / 2), Math.hypot(rimX, rimY)) / Math.max(Math.hypot(rimX, rimY), 0.0001);
+        gl.uniform1f(uniforms.uSpot, state.spot);
+        gl.uniform2f(uniforms.uEntry, rimX * pull * scaleX, rimY * pull * scaleY);
+        gl.uniform3fv(uniforms.uLineColor, toRgb(s.lineColor));
+        gl.uniform3fv(uniforms.uBaseColor, toRgb(s.baseColor));
+        gl.uniform1f(uniforms.uIntensity, s.intensity * (state.level + state.press * 0.8));
+        gl.uniform2f(uniforms.uWindow, s.shineSize / 360 + state.press * 0.06, s.shineFade / 360 + 0.0001);
+        gl.uniform1f(uniforms.uThickness, s.thickness);
+        gl.uniform1f(uniforms.uGlow, s.glow);
+        gl.bindVertexArray(vao);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindVertexArray(null);
+        gl.disable(gl.SCISSOR_TEST);
+
+        ctx2d.clearRect(0, 0, w, h);
+        ctx2d.drawImage(sharedCanvas, 0, sharedCanvas.height - h, w, h, 0, 0, w, h);
+      } catch {
+        drawFallback2D(s);
+      }
     };
 
     const frame = now => {
@@ -360,7 +499,7 @@ void main() {
       const box = entry?.borderBoxSize?.[0];
       view.width = Math.max(1, box ? box.inlineSize : button.offsetWidth);
       view.height = Math.max(1, box ? box.blockSize : button.offsetHeight);
-      view.ratio = Math.min(window.devicePixelRatio || 1, 3);
+      view.ratio = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.max(1, Math.round((view.width + PAD * 2) * view.ratio));
       canvas.height = Math.max(1, Math.round((view.height + PAD * 2) * view.ratio));
       if (state.ready) draw(settingsRef.current);
@@ -393,6 +532,8 @@ void main() {
       wake();
     };
 
+    sharedState.listeners.add(wake);
+
     const resizeObserver = new ResizeObserver(entries => measure(entries[entries.length - 1]));
     resizeObserver.observe(button);
     const intersection = new IntersectionObserver(entries => {
@@ -413,16 +554,14 @@ void main() {
     return {
       destroy() {
         cancelAnimationFrame(raf);
+        sharedState.listeners.delete(wake);
         resizeObserver.disconnect();
         intersection.disconnect();
         window.removeEventListener('pointermove', onPointerMove);
         window.removeEventListener('pointerup', onPointerEnd);
         window.removeEventListener('pointercancel', onPointerEnd);
-        document.removeEventListener('pointerleave', onPointerLeave);
+        document.documentElement.removeEventListener('pointerleave', onPointerLeave);
         button.removeEventListener('pointerdown', onPointerDown);
-        gl.deleteBuffer(buffer);
-        gl.deleteVertexArray(vao);
-        gl.deleteProgram(program);
       }
     };
   }

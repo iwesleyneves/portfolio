@@ -179,11 +179,13 @@ html[data-theme="light"] .contact {
 }
 
 html[data-theme="light"] .specular-button {
+  background: rgba(241, 246, 255, 0.94);
   background: color-mix(in srgb, var(--sb-tint) calc(var(--sb-tint-opacity) * 100%), rgba(255, 255, 255, 0.92));
   box-shadow: 0 10px 24px -10px rgba(37, 99, 235, 0.22);
 }
 
 html[data-theme="light"] .specular-button:hover {
+  background: rgba(226, 237, 255, 0.98);
   background: color-mix(in srgb, var(--sb-tint) calc((var(--sb-tint-opacity) + 0.14) * 100%), rgba(255, 255, 255, 0.96));
   box-shadow: 0 14px 30px -8px rgba(37, 99, 235, 0.32);
 }
@@ -199,6 +201,8 @@ html[data-theme="light"] .primary-btn.specular-button,
 html[data-theme="light"] .certificates-link.specular-button {
   --sb-tint-opacity: 0.88 !important;
   --sb-text-color: #ffffff !important;
+  background: #3b82f6;
+  background: color-mix(in srgb, var(--sb-tint) calc(var(--sb-tint-opacity) * 100%), rgba(255, 255, 255, 0.92));
   color: #ffffff;
 }
 
